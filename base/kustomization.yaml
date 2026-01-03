@@ -1,0 +1,30 @@
+# =============================================================================
+# Base Kustomization - Language Agnostic
+# GitOps Workshop - PlatformCon 2026
+# =============================================================================
+# This base can be used with any application that follows the platform contract:
+# - Container exposes port 3000
+# - /health endpoint for liveness
+# - /health/ready endpoint for readiness
+# - /metrics endpoint for Prometheus (optional)
+# =============================================================================
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+metadata:
+  name: app-base
+
+# Common labels for all resources
+commonLabels:
+  app.kubernetes.io/managed-by: kustomize
+  app.kubernetes.io/part-of: gitops-workshop
+
+resources:
+  - deployment.yaml
+  - service.yaml
+
+# Default image placeholder (must be overridden by overlays)
+images:
+  - name: app
+    newName: ghcr.io/platformcon/gitops-workshop/demo-api
+    newTag: latest

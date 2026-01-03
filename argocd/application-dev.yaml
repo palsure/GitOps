@@ -1,0 +1,57 @@
+# =============================================================================
+# ArgoCD Application - Dev Environment
+# Unified GitOps Platform - PlatformCon 2026
+# =============================================================================
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: unified-platform-dev
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: unified-platform
+    app.kubernetes.io/part-of: unified-gitops-platform
+    environment: dev
+  # Finalizer ensures proper cleanup
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+
+  source:
+    repoURL: https://github.com/platformcon/unified-gitops-platform.git
+    targetRevision: main
+    path: gitops/overlays/dev
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: demo-api-dev
+
+  # Sync policy for dev - auto-sync enabled
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+      allowEmpty: false
+    syncOptions:
+      - CreateNamespace=true
+      - PrunePropagationPolicy=foreground
+      - PruneLast=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m
+
+  # Health checks
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers:
+        - /spec/replicas
+
+  # Notifications (if Argo Notifications is installed)
+  # notifications:
+  #   - trigger: on-sync-succeeded
+  #     template: app-sync-succeeded
+

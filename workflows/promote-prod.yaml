@@ -1,0 +1,190 @@
+# =============================================================================
+# Promote to Production Workflow
+# GitOps Workshop Demo - PlatformCon 2026
+# =============================================================================
+# This workflow promotes a validated image from staging to production
+# Requires manual approval and runs load tests before promotion
+# =============================================================================
+
+name: Promote to Production
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: 'Image tag to promote to production'
+        required: true
+        type: string
+      skip_load_tests:
+        description: 'Skip load tests (not recommended)'
+        required: false
+        type: boolean
+        default: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}/demo-api
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Verify the image is currently running in staging
+  # ---------------------------------------------------------------------------
+  verify-staging:
+    name: Verify Staging Deployment
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Verify image is in staging kustomization
+        run: |
+          if grep -q "${{ inputs.image_tag }}" gitops/overlays/staging/kustomization.yaml; then
+            echo "✅ Image ${{ inputs.image_tag }} is deployed in staging"
+          else
+            echo "❌ Image ${{ inputs.image_tag }} is not in staging"
+            echo "Please promote to staging first before production"
+            exit 1
+          fi
+
+  # ---------------------------------------------------------------------------
+  # Run load tests against staging environment
+  # ---------------------------------------------------------------------------
+  load-tests:
+    name: Load Tests
+    runs-on: ubuntu-latest
+    needs: verify-staging
+    if: ${{ !inputs.skip_load_tests }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install k6
+        run: |
+          sudo gpg -k
+          sudo gpg --no-default-keyring --keyring /usr/share/keyrings/k6-archive-keyring.gpg --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys C5AD17C747E3415A3642D57D77C6C491D6AC1D69
+          echo "deb [signed-by=/usr/share/keyrings/k6-archive-keyring.gpg] https://dl.k6.io/deb stable main" | sudo tee /etc/apt/sources.list.d/k6.list
+          sudo apt-get update
+          sudo apt-get install k6
+
+      - name: Run load tests
+        working-directory: gitops/tests/load
+        run: |
+          k6 run --out json=results.json load-test.js
+        env:
+          K6_STAGING_URL: ${{ secrets.STAGING_URL }}
+
+      - name: Upload load test results
+        uses: actions/upload-artifact@v4
+        with:
+          name: load-test-results
+          path: gitops/tests/load/results.json
+
+      - name: Check load test thresholds
+        working-directory: gitops/tests/load
+        run: |
+          # Parse results and check thresholds
+          if grep -q '"thresholds":{"passed":false}' results.json; then
+            echo "❌ Load tests failed to meet thresholds"
+            exit 1
+          fi
+          echo "✅ Load tests passed all thresholds"
+
+  # ---------------------------------------------------------------------------
+  # Manual approval gate
+  # ---------------------------------------------------------------------------
+  approval:
+    name: Production Approval
+    runs-on: ubuntu-latest
+    needs: [verify-staging, load-tests]
+    if: always() && needs.verify-staging.result == 'success' && (needs.load-tests.result == 'success' || needs.load-tests.result == 'skipped')
+    environment: production
+
+    steps:
+      - name: Approval granted
+        run: |
+          echo "✅ Production deployment approved"
+          echo "Proceeding with promotion of ${{ inputs.image_tag }}"
+
+  # ---------------------------------------------------------------------------
+  # Update production overlay with new image (canary deployment via Argo Rollouts)
+  # ---------------------------------------------------------------------------
+  update-production:
+    name: Update Production
+    runs-on: ubuntu-latest
+    needs: approval
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Update production environment image tag
+        run: |
+          cd gitops/overlays/prod
+          
+          cat > kustomization.yaml << EOF
+          apiVersion: kustomize.config.k8s.io/v1beta1
+          kind: Kustomization
+          
+          namespace: demo-api-prod
+          
+          resources:
+            - ../../base
+            - ../../argocd/rollout.yaml
+          
+          images:
+            - name: demo-api
+              newName: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+              newTag: "${{ inputs.image_tag }}"
+          
+          labels:
+            - pairs:
+                environment: production
+              includeSelectors: false
+          
+          # Production-specific patches
+          patches:
+            - patch: |-
+                - op: replace
+                  path: /spec/replicas
+                  value: 3
+              target:
+                kind: Rollout
+                name: demo-api
+          
+          # Production resource limits
+            - patch: |-
+                - op: add
+                  path: /spec/template/spec/containers/0/resources
+                  value:
+                    requests:
+                      cpu: "100m"
+                      memory: "128Mi"
+                    limits:
+                      cpu: "500m"
+                      memory: "512Mi"
+              target:
+                kind: Rollout
+                name: demo-api
+          EOF
+
+      - name: Commit and push changes
+        run: |
+          git config user.name "GitHub Actions"
+          git config user.email "actions@github.com"
+          
+          git add gitops/overlays/prod/kustomization.yaml
+          git commit -m "chore(gitops): promote ${{ inputs.image_tag }} to production [canary]"
+          git push
+
+      - name: Create production deployment record
+        run: |
+          echo "## Production Promotion" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Image:** ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ inputs.image_tag }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Promoted at:** $(date -u +"%Y-%m-%d %H:%M:%S UTC")" >> $GITHUB_STEP_SUMMARY
+          echo "**Deployment Strategy:** Canary (via Argo Rollouts)" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "⚠️ Monitor the Argo Rollouts dashboard for canary analysis results" >> $GITHUB_STEP_SUMMARY
+

@@ -1,0 +1,11 @@
+# =============================================================================
+# Staging Namespace
+# =============================================================================
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: demo-api-staging
+  labels:
+    environment: staging
+    app.kubernetes.io/part-of: gitops-workshop
+

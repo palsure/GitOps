@@ -1,0 +1,230 @@
+# =============================================================================
+# Analysis Templates for Argo Rollouts
+# Unified GitOps Platform - PlatformCon 2026
+# =============================================================================
+# These templates define the Canary Quality Gate - automated tests that run
+# during progressive delivery. If any analysis fails, the rollout is
+# automatically aborted and traffic is routed back to the stable version.
+# =============================================================================
+
+# =============================================================================
+# Smoke Test Analysis
+# Runs HTTP checks against the canary service
+# =============================================================================
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: smoke-test-analysis
+spec:
+  args:
+    - name: service-name
+  metrics:
+    - name: smoke-test
+      interval: 30s
+      count: 3
+      successCondition: result == "success"
+      failureLimit: 1
+      provider:
+        job:
+          spec:
+            backoffLimit: 0
+            template:
+              spec:
+                containers:
+                  - name: smoke-test
+                    image: curlimages/curl:latest
+                    command:
+                      - /bin/sh
+                      - -c
+                      - |
+                        echo "Running smoke tests against {{args.service-name}}..."
+                        
+                        # Test health endpoint
+                        echo "Testing /health..."
+                        if ! curl -sf http://{{args.service-name}}.demo-api-prod.svc.cluster.local/health; then
+                          echo "Health check failed!"
+                          exit 1
+                        fi
+                        
+                        # Test readiness endpoint
+                        echo "Testing /health/ready..."
+                        if ! curl -sf http://{{args.service-name}}.demo-api-prod.svc.cluster.local/health/ready; then
+                          echo "Readiness check failed!"
+                          exit 1
+                        fi
+                        
+                        # Test API endpoint
+                        echo "Testing /api/items..."
+                        if ! curl -sf http://{{args.service-name}}.demo-api-prod.svc.cluster.local/api/items; then
+                          echo "API endpoint check failed!"
+                          exit 1
+                        fi
+                        
+                        # Test root endpoint returns expected data
+                        echo "Testing root endpoint..."
+                        RESPONSE=$(curl -sf http://{{args.service-name}}.demo-api-prod.svc.cluster.local/)
+                        if ! echo "$RESPONSE" | grep -q "Demo API"; then
+                          echo "Root endpoint returned unexpected data!"
+                          exit 1
+                        fi
+                        
+                        echo "All smoke tests passed!"
+                        echo "success"
+                restartPolicy: Never
+---
+# =============================================================================
+# Success Rate Analysis (Prometheus-based)
+# Monitors error rate from Prometheus metrics
+# =============================================================================
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: success-rate-analysis
+spec:
+  args:
+    - name: service-name
+  metrics:
+    - name: success-rate
+      interval: 30s
+      count: 10
+      # Success if less than 5% error rate
+      successCondition: result[0] >= 0.95
+      failureLimit: 3
+      provider:
+        prometheus:
+          address: http://prometheus-server.monitoring.svc.cluster.local
+          query: |
+            sum(rate(http_requests_total{service="{{args.service-name}}", status!~"5.."}[1m])) 
+            / 
+            sum(rate(http_requests_total{service="{{args.service-name}}"}[1m]))
+---
+# =============================================================================
+# Latency Analysis (Prometheus-based)
+# Monitors p99 latency
+# =============================================================================
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: latency-analysis
+spec:
+  args:
+    - name: service-name
+  metrics:
+    - name: p99-latency
+      interval: 30s
+      count: 10
+      # Success if p99 latency is under 500ms
+      successCondition: result[0] < 0.5
+      failureLimit: 3
+      provider:
+        prometheus:
+          address: http://prometheus-server.monitoring.svc.cluster.local
+          query: |
+            histogram_quantile(0.99, 
+              sum(rate(http_request_duration_seconds_bucket{service="{{args.service-name}}"}[1m])) 
+              by (le)
+            )
+---
+# =============================================================================
+# Load Test Analysis (using k6)
+# Runs a load test against the canary service
+# =============================================================================
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: load-test-analysis
+spec:
+  args:
+    - name: service-name
+  metrics:
+    - name: load-test
+      count: 1
+      successCondition: result == "passed"
+      failureLimit: 0
+      provider:
+        job:
+          spec:
+            backoffLimit: 0
+            template:
+              spec:
+                containers:
+                  - name: k6-load-test
+                    image: grafana/k6:latest
+                    command:
+                      - /bin/sh
+                      - -c
+                      - |
+                        cat > /tmp/load-test.js << 'EOF'
+                        import http from 'k6/http';
+                        import { check, sleep } from 'k6';
+
+                        export const options = {
+                          vus: 10,
+                          duration: '30s',
+                          thresholds: {
+                            http_req_duration: ['p(95)<500'],
+                            http_req_failed: ['rate<0.01'],
+                          },
+                        };
+
+                        export default function () {
+                          const baseUrl = 'http://{{args.service-name}}.demo-api-prod.svc.cluster.local';
+                          
+                          // Test health
+                          let healthRes = http.get(`${baseUrl}/health`);
+                          check(healthRes, {
+                            'health status is 200': (r) => r.status === 200,
+                          });
+
+                          // Test API
+                          let itemsRes = http.get(`${baseUrl}/api/items`);
+                          check(itemsRes, {
+                            'items status is 200': (r) => r.status === 200,
+                          });
+
+                          sleep(0.1);
+                        }
+                        EOF
+
+                        k6 run /tmp/load-test.js
+                        
+                        if [ $? -eq 0 ]; then
+                          echo "passed"
+                        else
+                          echo "failed"
+                          exit 1
+                        fi
+                restartPolicy: Never
+---
+# =============================================================================
+# Web Analysis - Simple Web Hook
+# Calls an external service for approval
+# =============================================================================
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: webhook-approval
+spec:
+  args:
+    - name: webhook-url
+      value: "http://approval-service.platform.svc.cluster.local/approve"
+  metrics:
+    - name: webhook-check
+      count: 1
+      successCondition: result.approved == true
+      failureLimit: 0
+      provider:
+        web:
+          url: "{{args.webhook-url}}"
+          method: POST
+          headers:
+            - key: Content-Type
+              value: application/json
+          body: |
+            {
+              "application": "demo-api",
+              "environment": "production",
+              "action": "canary-promotion"
+            }
+          jsonPath: "{$.approved}"
+

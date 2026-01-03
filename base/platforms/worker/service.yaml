@@ -1,0 +1,24 @@
+# =============================================================================
+# Worker Platform Base Service (metrics only)
+# =============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: worker-metrics
+  labels:
+    platform.type: worker
+spec:
+  type: ClusterIP
+  ports:
+    - name: metrics
+      port: 9090
+      targetPort: metrics
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: worker
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: worker
+

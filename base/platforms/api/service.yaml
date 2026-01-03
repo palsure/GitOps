@@ -1,0 +1,24 @@
+# =============================================================================
+# API Platform Base Service
+# =============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  labels:
+    platform.type: api
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: api
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: api
+

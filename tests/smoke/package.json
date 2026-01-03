@@ -1,0 +1,18 @@
+{
+  "name": "smoke-tests",
+  "version": "1.0.0",
+  "description": "Smoke tests for Demo API - GitOps Workshop",
+  "scripts": {
+    "test": "jest",
+    "test:watch": "jest --watch"
+  },
+  "devDependencies": {
+    "jest": "^29.7.0",
+    "supertest": "^6.3.3"
+  },
+  "jest": {
+    "testEnvironment": "node",
+    "testTimeout": 30000
+  }
+}
+

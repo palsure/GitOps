@@ -1,0 +1,172 @@
+# =============================================================================
+# Argo Rollout - Unified GitOps Platform
+# PlatformCon 2026
+# =============================================================================
+# This Rollout replaces the standard Deployment in production
+# and enables canary deployments with automated quality gate analysis.
+# Quality Gates: Canary Gate with smoke tests, latency, and error rate analysis.
+# =============================================================================
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: unified-platform-api
+  labels:
+    app: unified-platform-api
+    app.kubernetes.io/name: unified-platform
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: unified-gitops-platform
+spec:
+  replicas: 3
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app: demo-api
+  
+  # Pod template (same as Deployment)
+  template:
+    metadata:
+      labels:
+        app: demo-api
+        app.kubernetes.io/name: demo-api
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "3000"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: demo-api
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        fsGroup: 1001
+      containers:
+        - name: demo-api
+          image: demo-api:latest
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          env:
+            - name: NODE_ENV
+              value: "production"
+            - name: LOG_LEVEL
+              value: "info"
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      terminationGracePeriodSeconds: 30
+
+  # ==========================================================================
+  # Canary Deployment Strategy
+  # ==========================================================================
+  strategy:
+    canary:
+      # Canary service receives canary traffic
+      canaryService: demo-api-canary
+      # Stable service receives stable traffic
+      stableService: demo-api
+      
+      # Traffic routing (if using Istio, NGINX, or ALB)
+      # trafficRouting:
+      #   nginx:
+      #     stableIngress: demo-api-ingress
+      
+      # Canary steps - gradual traffic shift
+      steps:
+        # Step 1: 20% traffic to canary, run analysis
+        - setWeight: 20
+        - pause: { duration: 30s }
+        - analysis:
+            templates:
+              - templateName: smoke-test-analysis
+              - templateName: success-rate-analysis
+            args:
+              - name: service-name
+                value: demo-api-canary
+        
+        # Step 2: 50% traffic to canary
+        - setWeight: 50
+        - pause: { duration: 60s }
+        - analysis:
+            templates:
+              - templateName: success-rate-analysis
+            args:
+              - name: service-name
+                value: demo-api-canary
+        
+        # Step 3: 80% traffic to canary
+        - setWeight: 80
+        - pause: { duration: 60s }
+        
+        # Step 4: Full promotion (100%)
+        # Happens automatically after all steps pass
+
+      # Anti-affinity for canary pods
+      antiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          weight: 100
+      
+      # Maximum surge during rollout
+      maxSurge: "25%"
+      maxUnavailable: 0
+
+      # Analysis to run during the entire rollout
+      analysis:
+        templates:
+          - templateName: success-rate-analysis
+        startingStep: 1
+        args:
+          - name: service-name
+            value: demo-api-canary
+
+      # Rollback configuration
+      dynamicStableScale: true
+      abortScaleDownDelaySeconds: 30
+---
+# =============================================================================
+# Canary Service - Routes traffic to canary pods
+# =============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-api-canary
+  labels:
+    app: demo-api
+    app.kubernetes.io/name: demo-api-canary
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+  selector:
+    app: demo-api
+    # Argo Rollouts automatically manages this selector
+

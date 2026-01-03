@@ -1,0 +1,14 @@
+# =============================================================================
+# Production Namespace
+# =============================================================================
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: demo-api-prod
+  labels:
+    environment: production
+    app.kubernetes.io/part-of: gitops-workshop
+  annotations:
+    # Prevent accidental deletion
+    "helm.sh/resource-policy": keep
+

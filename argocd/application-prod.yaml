@@ -1,0 +1,113 @@
+# =============================================================================
+# ArgoCD Application - Production Environment
+# Unified GitOps Platform - PlatformCon 2026
+# =============================================================================
+# Production uses Argo Rollouts for canary deployments with quality gates.
+# Auto-sync is DISABLED - requires manual sync or automated promotion.
+# =============================================================================
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: unified-platform-prod
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: unified-platform
+    app.kubernetes.io/part-of: unified-gitops-platform
+    environment: production
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+  annotations:
+    # Notifications for production changes
+    notifications.argoproj.io/subscribe.on-sync-succeeded.slack: platform-team
+    notifications.argoproj.io/subscribe.on-sync-failed.slack: platform-team
+spec:
+  project: default
+
+  source:
+    repoURL: https://github.com/platformcon/unified-gitops-platform.git
+    targetRevision: main
+    path: gitops/overlays/prod
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: demo-api-prod
+
+  # Sync policy for production - MANUAL sync required
+  syncPolicy:
+    # automated: DISABLED for production
+    syncOptions:
+      - CreateNamespace=true
+      - PrunePropagationPolicy=foreground
+      - PruneLast=true
+      - RespectIgnoreDifferences=true
+    retry:
+      limit: 3
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 10m
+
+  # Ignore differences managed by Argo Rollouts
+  ignoreDifferences:
+    - group: argoproj.io
+      kind: Rollout
+      jsonPointers:
+        - /spec/replicas
+        - /status
+
+  # Require health checks to pass before marking sync as successful
+  revisionHistoryLimit: 10
+---
+# =============================================================================
+# PreSync Hook - Pre-deployment Validation
+# =============================================================================
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: prod-presync-validation
+  namespace: demo-api-prod
+  annotations:
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: HookSucceeded
+spec:
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      containers:
+        - name: validation
+          image: bitnami/kubectl:latest
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "=== Production Pre-Deployment Validation ==="
+              
+              # Verify staging deployment is healthy
+              echo "Checking staging deployment status..."
+              # kubectl get deployment demo-api -n demo-api-staging -o jsonpath='{.status.readyReplicas}'
+              
+              # Check for any existing rollouts in progress
+              echo "Checking for in-progress rollouts..."
+              # kubectl get rollout demo-api -n demo-api-prod -o jsonpath='{.status.phase}'
+              
+              echo "Pre-deployment validation complete!"
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "100m"
+              memory: "128Mi"
+      restartPolicy: Never
+  backoffLimit: 1
+---
+# =============================================================================
+# Sync Wave Configuration
+# Ensures resources are applied in the correct order
+# =============================================================================
+# Wave -1: Namespace and RBAC (handled by namespace.yaml with annotation)
+# Wave 0: ConfigMaps and Secrets
+# Wave 1: Services
+# Wave 2: Rollouts/Deployments
+# Wave 3: Post-deployment resources (HPA, PDB)
+

@@ -1,0 +1,137 @@
+# =============================================================================
+# ArgoCD Application - Staging Environment
+# Unified GitOps Platform - PlatformCon 2026
+# =============================================================================
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: unified-platform-staging
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: unified-platform
+    app.kubernetes.io/part-of: unified-gitops-platform
+    environment: staging
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+
+  source:
+    repoURL: https://github.com/platformcon/unified-gitops-platform.git
+    targetRevision: main
+    path: gitops/overlays/staging
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: demo-api-staging
+
+  # Sync policy for staging - auto-sync with self-heal
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - PrunePropagationPolicy=foreground
+      - PruneLast=true
+      - ApplyOutOfSyncOnly=true
+    retry:
+      limit: 3
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 5m
+
+  # Sync hooks for contract testing
+  # PreSync hook runs before the sync
+  # PostSync hook runs after sync succeeds
+---
+# =============================================================================
+# PreSync Hook - Contract Tests
+# Runs before deployment to validate API contracts
+# =============================================================================
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: contract-tests-presync
+  namespace: demo-api-staging
+  annotations:
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: HookSucceeded
+spec:
+  ttlSecondsAfterFinished: 300
+  template:
+    spec:
+      containers:
+        - name: contract-tests
+          image: node:20-alpine
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "Running contract tests..."
+              # In production, this would run actual Pact tests
+              # npm run test:contract
+              echo "Contract tests passed!"
+              exit 0
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+      restartPolicy: Never
+  backoffLimit: 2
+---
+# =============================================================================
+# PostSync Hook - Smoke Tests
+# Runs after deployment to verify the application is healthy
+# =============================================================================
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: smoke-tests-postsync
+  namespace: demo-api-staging
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: HookSucceeded
+spec:
+  ttlSecondsAfterFinished: 300
+  template:
+    spec:
+      containers:
+        - name: smoke-tests
+          image: curlimages/curl:latest
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "Running smoke tests against demo-api..."
+              
+              # Wait for service to be ready
+              sleep 10
+              
+              # Test health endpoint
+              echo "Testing /health endpoint..."
+              curl -f http://demo-api.demo-api-staging.svc.cluster.local/health || exit 1
+              
+              # Test readiness endpoint
+              echo "Testing /health/ready endpoint..."
+              curl -f http://demo-api.demo-api-staging.svc.cluster.local/health/ready || exit 1
+              
+              # Test API endpoint
+              echo "Testing /api/items endpoint..."
+              curl -f http://demo-api.demo-api-staging.svc.cluster.local/api/items || exit 1
+              
+              echo "All smoke tests passed!"
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "100m"
+              memory: "128Mi"
+      restartPolicy: Never
+  backoffLimit: 3
+

@@ -1,0 +1,19 @@
+{
+  "name": "contract-tests",
+  "version": "1.0.0",
+  "description": "Contract tests for Demo API using Pact - GitOps Workshop",
+  "scripts": {
+    "test": "jest",
+    "test:pact": "jest --testPathPattern=pact",
+    "pact:publish": "pact-broker publish ./pacts --consumer-app-version=$npm_package_version --broker-base-url=$PACT_BROKER_BASE_URL"
+  },
+  "devDependencies": {
+    "@pact-foundation/pact": "^12.1.2",
+    "jest": "^29.7.0"
+  },
+  "jest": {
+    "testEnvironment": "node",
+    "testTimeout": 30000
+  }
+}
+

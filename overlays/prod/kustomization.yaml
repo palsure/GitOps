@@ -1,0 +1,64 @@
+# =============================================================================
+# Production Environment Overlay
+# GitOps Workshop - PlatformCon 2026
+# =============================================================================
+# Note: Production uses Argo Rollouts instead of Deployment
+# =============================================================================
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: demo-api-prod
+
+resources:
+  - ../../base
+  - namespace.yaml
+  # Include Argo Rollouts config for canary deployments
+  - ../../argocd/rollout.yaml
+  - ../../argocd/analysis-template.yaml
+
+images:
+  - name: demo-api
+    newName: ghcr.io/platformcon/gitops-workshop/demo-api
+    newTag: "latest"
+
+labels:
+  - pairs:
+      environment: production
+    includeSelectors: false
+
+# Production-specific patches
+patches:
+  # Remove the base Deployment (we use Rollout instead)
+  - patch: |-
+      $patch: delete
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: demo-api
+    target:
+      kind: Deployment
+      name: demo-api
+
+  # Production resource limits on Rollout
+  - patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 3
+    target:
+      kind: Rollout
+      name: demo-api
+
+  - patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/resources
+        value:
+          requests:
+            cpu: "100m"
+            memory: "128Mi"
+          limits:
+            cpu: "500m"
+            memory: "512Mi"
+    target:
+      kind: Rollout
+      name: demo-api
+

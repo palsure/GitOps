@@ -1,0 +1,45 @@
+# =============================================================================
+# Web Platform Base Service
+# =============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  labels:
+    platform.type: web
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: web
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: web
+---
+# Ingress for web apps (optional)
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web
+  annotations:
+    nginx.ingress.kubernetes.io/rewrite-target: /
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: demo.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: web
+                port:
+                  number: 80
+

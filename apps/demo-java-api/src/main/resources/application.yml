@@ -1,0 +1,28 @@
+# Demo Java API Configuration
+# GitOps Workshop - PlatformCon 2026
+
+server:
+  port: ${PORT:3000}
+
+spring:
+  application:
+    name: demo-java-api
+
+app:
+  version: ${APP_VERSION:1.0.0}
+
+# Actuator endpoints for health and metrics
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus,info
+      base-path: /actuator
+  endpoint:
+    health:
+      show-details: always
+  metrics:
+    export:
+      prometheus:
+        enabled: true
+
